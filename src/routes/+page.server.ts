@@ -36,16 +36,6 @@ async function deleteTodo(description: string) {
   await db.delete(todos).where(eq(todos.description, description));
 }
 
-function getTodos() {
-  return db.select().from(todos);
-}
-
-export async function load() {
-  return {
-    todos: await getTodos(),
-  };
-}
-
 export const actions = {
   create: async function ({ request }) {
     const data = await request.formData();
@@ -129,23 +119,22 @@ export const actions = {
     })
       .toFormat(outFormat, { quality: 90 })
       .toBuffer();
-    
-    const base = `${Date.now()}-${image.name.replace(/\.[^.]+$/, "")}`;
-    
-    
 
-    const { error } = await supabase.storage
-      .from("images")
-      .upload(`${base}-original.${ext}`, image, { contentType: image.type });
+    const base = `${Date.now()}-${image.name.replace(/\.[^.]+$/, "")}`;
 
     const { error: reconError } = await supabase.storage
       .from("images")
       .upload(`${base}-recon.${ext}`, reconBuffer, { contentType: mime });
 
-    if (error) console.log(error);
-    if (reconError) console.log(reconError);
+    const { data: signed } = await supabase.storage
+      .from("images")
+      .createSignedUrl(`${base}-recon.${ext}`, 3600, { download: true });
 
-    return await createTodo(String(data.get("description")));
+    return {
+      success: true,
+      url: signed?.signedUrl,
+      name: `${image.name}-recon.${ext}`,
+    };
   },
   remove: async function ({ request }) {
     const data = await request.formData();
