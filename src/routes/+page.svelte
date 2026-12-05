@@ -94,7 +94,7 @@
 
     {#if resultData?.url}
       <div class="flex flex-3 flex-col p-2">
-        <div class="flex gap-2">
+        <div class="flex justify-between">
           <p>{resultData.name}</p>
           <Button href={resultData.url} download>Download</Button>
         </div>
