@@ -1,6 +1,6 @@
 import { db } from "#lib/server/db/index.ts";
 import { todos } from "#lib/server/db/schema.js";
-import { dctPlane } from "#lib/server/dct.ts";
+import { dctPlane, quantizePlane, dequantizePlane, idctPlane } from "#lib/server/dct.ts";
 import { supabase } from "#lib/server/supabase.js";
 import { fail } from "@sveltejs/kit";
 import { eq } from "drizzle-orm";
@@ -77,13 +77,30 @@ export const actions = {
     const dctY = dctPlane(Y, width, height);
     const dctCb = dctPlane(Cb, width, height);
     const dctCr = dctPlane(Cr, width, height);
+    
+    const qY = quantizePlane(dctY.coeffs, dctY.pw, dctY.ph, false);
+    const qCb = quantizePlane(dctCb.coeffs, dctCb.pw, dctCb.ph, true);
+    const qCr = quantizePlane(dctCr.coeffs, dctCr.pw, dctCr.ph, true);
+
+    const Yr = idctPlane(
+      dequantizePlane(qY.q, qY.table, qY.pw, qY.ph),
+      qY.pw, qY.ph, width, height,
+    );
+    const Cbr = idctPlane(
+      dequantizePlane(qCb.q, qCb.table, qCb.pw, qCb.ph),
+      qCb.pw, qCb.ph, width, height,
+    );
+    const Crr = idctPlane(
+      dequantizePlane(qCr.q, qCr.table, qCr.pw, qCr.ph),
+      qCr.pw, qCr.ph, width, height,
+    );
 
     const recon = new Uint8ClampedArray(n * 3);
 
     for (let i = 0; i < n; i++) {
-      const lum = Y[i];
-      const cb = Cb[i] - 128;
-      const cr = Cr[i] - 128;
+      const lum = Yr[i];
+      const cb = Cbr[i] - 128;
+      const cr = Crr[i] - 128;
 
       recon[i * 3] = lum + 1.402 * cr;
       recon[i * 3 + 1] = lum - 0.344136 * cb - 0.714136 * cr;
