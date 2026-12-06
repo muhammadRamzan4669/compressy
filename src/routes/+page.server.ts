@@ -1,5 +1,6 @@
 import { db } from "#lib/server/db/index.ts";
 import { todos } from "#lib/server/db/schema.js";
+import { dctPlane } from "#lib/server/dct.ts";
 import { supabase } from "#lib/server/supabase.js";
 import { fail } from "@sveltejs/kit";
 import { eq } from "drizzle-orm";
@@ -15,26 +16,6 @@ const OUTPUT_FORMATS = {
 } as const;
 
 type OutputFormat = keyof typeof OUTPUT_FORMATS;
-
-async function createTodo(description: string) {
-  if (description === "") return fail(422, { error: "please enter a title" });
-
-  const existing = await db
-    .select()
-    .from(todos)
-    .where(eq(todos.description, description));
-
-  if (existing.length > 0)
-    return fail(422, { error: "please enter a unique title" });
-
-  await db.insert(todos).values({
-    description: description,
-  });
-}
-
-async function deleteTodo(description: string) {
-  await db.delete(todos).where(eq(todos.description, description));
-}
 
 export const actions = {
   create: async function ({ request }) {
@@ -93,6 +74,10 @@ export const actions = {
       }
     }
 
+    const dctY = dctPlane(Y, width, height);
+    const dctCb = dctPlane(Cb, width, height);
+    const dctCr = dctPlane(Cr, width, height);
+
     const recon = new Uint8ClampedArray(n * 3);
 
     for (let i = 0; i < n; i++) {
@@ -135,9 +120,5 @@ export const actions = {
       url: signed?.signedUrl,
       name: `${image.name}-recon.${ext}`,
     };
-  },
-  remove: async function ({ request }) {
-    const data = await request.formData();
-    await deleteTodo(String(data.get("description")));
   },
 };
