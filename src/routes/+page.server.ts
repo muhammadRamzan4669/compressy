@@ -1,9 +1,11 @@
-import { db } from "#lib/server/db/index.ts";
-import { todos } from "#lib/server/db/schema.js";
-import { dctPlane, quantizePlane, dequantizePlane, idctPlane } from "#lib/server/dct.ts";
+﻿import {
+  dctPlane,
+  quantizePlane,
+  dequantizePlane,
+  idctPlane,
+  type Matrix,
+} from "#lib/server/dct.ts";
 import { supabase } from "#lib/server/supabase.js";
-import { fail } from "@sveltejs/kit";
-import { eq } from "drizzle-orm";
 import sharp from "sharp";
 
 const OUTPUT_FORMATS = {
@@ -17,8 +19,12 @@ const OUTPUT_FORMATS = {
 
 type OutputFormat = keyof typeof OUTPUT_FORMATS;
 
+function createMatrix(rows: number, cols: number, fill = 0): Matrix {
+  return Array.from({ length: rows }, () => Array<number>(cols).fill(fill));
+}
+
 export const actions = {
-  create: async function ({ request }) {
+  create: async function ({ request }: { request: Request }) {
     const data = await request.formData();
 
     const image = data.get("image");
@@ -37,74 +43,84 @@ export const actions = {
 
     const { width, height } = info;
 
-    const n = width * height;
+    const Y = createMatrix(height, width);
+    const Cb = createMatrix(height, width);
+    const Cr = createMatrix(height, width);
 
-    const Y = new Uint8ClampedArray(n);
-    const Cb = new Uint8ClampedArray(n);
-    const Cr = new Uint8ClampedArray(n);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 3;
+        const r = pixels[i];
+        const g = pixels[i + 1];
+        const b = pixels[i + 2];
 
-    for (let i = 0; i < n; i++) {
-      const r = pixels[i * 3];
-      const g = pixels[i * 3 + 1];
-      const b = pixels[i * 3 + 2];
-
-      Y[i] = 0.299 * r + 0.587 * g + 0.114 * b;
-      Cb[i] = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
-      Cr[i] = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+        Y[y][x] = 0.299 * r + 0.587 * g + 0.114 * b;
+        Cb[y][x] = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+        Cr[y][x] = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+      }
     }
 
     for (let y = 0; y + 1 < height; y += 2) {
       for (let x = 0; x + 1 < width; x += 2) {
-        const tl = y * width + x; // top-left
-        const tr = tl + 1; // top-right
-        const bl = tl + width; // bottom-left
-        const br = bl + 1; // bottom-right
+        const avgCb =
+          (Cb[y][x] + Cb[y][x + 1] + Cb[y + 1][x] + Cb[y + 1][x + 1]) / 4;
+        Cb[y][x] = avgCb;
+        Cb[y][x + 1] = avgCb;
+        Cb[y + 1][x] = avgCb;
+        Cb[y + 1][x + 1] = avgCb;
 
-        const avgCb = (Cb[tl] + Cb[tr] + Cb[bl] + Cb[br]) / 4;
-        Cb[tl] = avgCb;
-        Cb[tr] = avgCb;
-        Cb[bl] = avgCb;
-        Cb[br] = avgCb;
-
-        const avgCr = (Cr[tl] + Cr[tr] + Cr[bl] + Cr[br]) / 4;
-        Cr[tl] = avgCr;
-        Cr[tr] = avgCr;
-        Cr[bl] = avgCr;
-        Cr[br] = avgCr;
+        const avgCr =
+          (Cr[y][x] + Cr[y][x + 1] + Cr[y + 1][x] + Cr[y + 1][x + 1]) / 4;
+        Cr[y][x] = avgCr;
+        Cr[y][x + 1] = avgCr;
+        Cr[y + 1][x] = avgCr;
+        Cr[y + 1][x + 1] = avgCr;
       }
     }
 
     const dctY = dctPlane(Y, width, height);
     const dctCb = dctPlane(Cb, width, height);
     const dctCr = dctPlane(Cr, width, height);
-    
+
     const qY = quantizePlane(dctY.coeffs, dctY.pw, dctY.ph, false);
     const qCb = quantizePlane(dctCb.coeffs, dctCb.pw, dctCb.ph, true);
     const qCr = quantizePlane(dctCr.coeffs, dctCr.pw, dctCr.ph, true);
 
     const Yr = idctPlane(
       dequantizePlane(qY.q, qY.table, qY.pw, qY.ph),
-      qY.pw, qY.ph, width, height,
+      qY.pw,
+      qY.ph,
+      width,
+      height,
     );
     const Cbr = idctPlane(
       dequantizePlane(qCb.q, qCb.table, qCb.pw, qCb.ph),
-      qCb.pw, qCb.ph, width, height,
+      qCb.pw,
+      qCb.ph,
+      width,
+      height,
     );
     const Crr = idctPlane(
       dequantizePlane(qCr.q, qCr.table, qCr.pw, qCr.ph),
-      qCr.pw, qCr.ph, width, height,
+      qCr.pw,
+      qCr.ph,
+      width,
+      height,
     );
 
-    const recon = new Uint8ClampedArray(n * 3);
+    const recon = new Uint8ClampedArray(width * height * 3);
 
-    for (let i = 0; i < n; i++) {
-      const lum = Yr[i];
-      const cb = Cbr[i] - 128;
-      const cr = Crr[i] - 128;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 3;
+        const lum = Yr[y][x];
+        const cb = Cbr[y][x] - 128;
+        const cr = Crr[y][x] - 128;
 
-      recon[i * 3] = lum + 1.402 * cr;
-      recon[i * 3 + 1] = lum - 0.344136 * cb - 0.714136 * cr;
-      recon[i * 3 + 2] = lum + 1.772 * cb;
+        recon[i] = lum + 1.402 * cr;
+        recon[i + 1] = lum - 0.344136 * cb - 0.714136 * cr;
+        recon[i + 2] = lum + 1.772 * cb;
+      }
     }
 
     const detected = (await sharp(buff).metadata()).format;
