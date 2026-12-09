@@ -1,7 +1,6 @@
 <script lang="ts">
   import favicon from "#lib/assets/favicon.svg";
   import type { LayoutProps } from "./$types";
-  import { navigating, page } from "$app/state";
   import "./layout.css";
   import { ModeWatcher, toggleMode } from "mode-watcher";
   import Button from "#lib/components/ui/button/button.svelte";
@@ -12,16 +11,13 @@
   let { children }: LayoutProps = $props();
 </script>
 
-<header>
+<header class="flex justify-center">
   <NavigationMenu.Root>
-    <NavigationMenu.List>
-      <NavigationMenu.Item>
+    <NavigationMenu.List >
+      <!-- <NavigationMenu.Item>
         <NavigationMenu.Link href="/">Home</NavigationMenu.Link>
-      </NavigationMenu.Item>
+      </NavigationMenu.Item> -->
 
-      <NavigationMenu.Item>
-        <NavigationMenu.Link href="/about">About</NavigationMenu.Link>
-      </NavigationMenu.Item>
 
       <NavigationMenu.Item>
         <Button size="icon" onclick={toggleMode}>

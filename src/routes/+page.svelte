@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { applyAction, deserialize } from "$app/forms";
+  import { deserialize } from "$app/forms";
   import * as Empty from "#lib/components/ui/empty/index.js";
   import * as Field from "#lib/components/ui/field/index.ts";
   import * as Card from "#lib/components/ui/card/index.ts";
@@ -9,28 +9,39 @@
   import { Separator } from "#lib/components/ui/separator/index.ts";
   import { Slider } from "#lib/components/ui/slider/index.ts";
   import { refreshAll } from "$app/navigation";
+  import { createZip } from "#lib/zip.ts";
+  import type { CompressedResult } from "./+page.server.ts";
 
-  type Result = {
-    success: boolean;
-    url?: string;
-    name?: string;
-    originalBytes?: number;
-    compressedBytes?: number;
-    quality?: number;
-    width?: number;
-    height?: number;
+  type ActionSuccessData = {
+    success?: boolean;
+    results?: CompressedResult[];
   };
 
-  let resultData = $state<Result | null>(null);
+  let results = $state<CompressedResult[]>([]);
   let errorMsg = $state<string | null>(null);
 
   let formEl: HTMLFormElement | undefined = $state();
   let fileInput: HTMLInputElement | undefined = $state();
   let progress = $state(0);
   let phase = $state<"idle" | "uploading" | "compressing">("idle");
-  let fileName = $state("");
-  let hasFile = $state(false);
+  let currentFileName = $state("");
+  let currentIndex = $state(0);
+  let selectedFiles = $state<File[]>([]);
   let quality = $state(75);
+  let downloadingAll = $state(false);
+  let downloadingZip = $state(false);
+
+  const succeededResults = $derived(
+    results.filter((r): r is Extract<CompressedResult, { ok: true }> => r.ok),
+  );
+
+  const totalOriginalBytes = $derived(
+    succeededResults.reduce((sum, item) => sum + item.originalBytes, 0),
+  );
+
+  const totalCompressedBytes = $derived(
+    succeededResults.reduce((sum, item) => sum + item.compressedBytes, 0),
+  );
 
   function openPicker() {
     fileInput?.click();
@@ -48,60 +59,188 @@
     return Math.round(((orig - comp) / orig) * 100);
   }
 
-  function upload(e: SubmitEvent) {
+  function uploadSingleFile(
+    actionUrl: string,
+    file: File,
+    chosenQuality: number,
+  ): Promise<CompressedResult[]> {
+    return new Promise((resolve, reject) => {
+      const fd = new FormData();
+      fd.append("image", file);
+      fd.append("quality", String(chosenQuality));
+
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", actionUrl);
+      xhr.setRequestHeader("x-svelte-action", "true");
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) progress = (ev.loaded / ev.total) * 100;
+      };
+
+      xhr.upload.onload = () => {
+        progress = 100;
+        phase = "compressing";
+      };
+
+      xhr.onload = () => {
+        try {
+          const result = deserialize(xhr.responseText);
+          if (result.type === "success") {
+            const payload = result.data as ActionSuccessData | undefined;
+            resolve(payload?.results ?? []);
+          } else if (result.type === "failure") {
+            resolve([
+              {
+                ok: false,
+                name: file.name,
+                error: (result.data?.error as string) ?? "Compression failed.",
+              },
+            ]);
+          } else {
+            resolve([{ ok: false, name: file.name, error: "Unexpected response." }]);
+          }
+        } catch (err) {
+          reject(err);
+        }
+      };
+
+      xhr.onerror = xhr.ontimeout = () => {
+        resolve([{ ok: false, name: file.name, error: "Network upload failed." }]);
+      };
+
+      xhr.send(fd);
+    });
+  }
+
+  async function upload(e: SubmitEvent) {
     e.preventDefault();
     const form = e.currentTarget as HTMLFormElement;
-    if (!fileInput?.files?.length) return;
+    if (!selectedFiles.length) return;
 
     errorMsg = null;
-    fileName = fileInput.files[0].name;
-    progress = 0;
-    phase = "uploading";
+    results = [];
+    const chosenQuality = quality;
+    const filesToProcess = [...selectedFiles];
 
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", form.action);
-    xhr.setRequestHeader("x-svelte-action", "true");
+    try {
+      for (let i = 0; i < filesToProcess.length; i++) {
+        const file = filesToProcess[i];
+        currentIndex = i + 1;
+        currentFileName = file.name;
+        progress = 0;
+        phase = "uploading";
 
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable) progress = (ev.loaded / ev.total) * 100;
-    };
-
-    xhr.upload.onload = () => (phase = "compressing");
-
-    xhr.onload = async () => {
-      try {
-        const result = deserialize(xhr.responseText);
-        if (result.type === "success") {
-          resultData = result.data as Result;
-          await refreshAll();
-        } else if (result.type === "failure") {
-          errorMsg = (result.data?.error as string) ?? "Compression failed.";
-        }
-        await applyAction(result);
-      } catch (err) {
-        console.error(err);
-        errorMsg = "Unexpected error while compressing image.";
-      } finally {
-        phase = "idle";
+        const itemResults = await uploadSingleFile(form.action, file, chosenQuality);
+        results = [...results, ...itemResults];
       }
-    };
-
-    xhr.onerror = xhr.ontimeout = () => {
+      await refreshAll();
+    } catch (err) {
+      console.error(err);
+      errorMsg = "Unexpected error while compressing images.";
+    } finally {
       phase = "idle";
-      errorMsg = "Upload failed.";
-    };
+      currentIndex = 0;
+    }
+  }
 
-    xhr.send(new FormData(form));
+  async function fetchItemBlob(url: string): Promise<Blob> {
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.blob();
+  }
+
+  function triggerBlobDownload(blob: Blob, filename: string) {
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = blobUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+  }
+
+  function triggerIframeDownload(url: string) {
+    const iframe = document.createElement("iframe");
+    iframe.style.display = "none";
+    iframe.src = url;
+    document.body.appendChild(iframe);
+    setTimeout(() => iframe.remove(), 60_000);
+  }
+
+  async function downloadAll() {
+    if (downloadingAll) return;
+    downloadingAll = true;
+    errorMsg = null;
+
+    try {
+      const items = succeededResults.filter((item) => Boolean(item.url));
+      const fetched = await Promise.allSettled(
+        items.map(async (item) => ({
+          item,
+          blob: await fetchItemBlob(item.url!),
+        })),
+      );
+
+      for (let i = 0; i < fetched.length; i++) {
+        const res = fetched[i];
+        if (res.status === "fulfilled") {
+          triggerBlobDownload(res.value.blob, res.value.item.name);
+        } else {
+          triggerIframeDownload(items[i].url!);
+        }
+        if (i < fetched.length - 1) {
+          await new Promise((r) => setTimeout(r, 150));
+        }
+      }
+    } finally {
+      downloadingAll = false;
+    }
+  }
+
+  async function downloadZip() {
+    if (downloadingZip) return;
+    downloadingZip = true;
+    errorMsg = null;
+
+    try {
+      const items = succeededResults.filter((item) => Boolean(item.url));
+      const entries = await Promise.all(
+        items.map(async (item) => {
+          const blob = await fetchItemBlob(item.url!);
+          return {
+            name: item.name,
+            data: new Uint8Array(await blob.arrayBuffer()),
+          };
+        }),
+      );
+      const zipBytes = createZip(entries);
+      triggerBlobDownload(
+        new Blob([zipBytes], { type: "application/zip" }),
+        "compressed-images.zip",
+      );
+    } catch (err) {
+      console.error(err);
+      errorMsg = "Could not build .zip archive; try Download all (.jpg).";
+    } finally {
+      downloadingZip = false;
+    }
   }
 </script>
 
 <main class="flex flex-col flex-1">
-  <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 p-6 md:p-10 flex-1 items-start">
+  <div
+    class={results.length > 0
+      ? "grid grid-cols-1 lg:grid-cols-12 gap-6 p-6 md:p-10 flex-1 items-start"
+      : "grid grid-cols-1 lg:grid-cols-12 gap-6 p-6 md:p-10 flex-1"}
+  >
     <form
       bind:this={formEl}
       method="POST"
       enctype="multipart/form-data"
-      class="lg:col-span-7 flex flex-col gap-4"
+      class={results.length > 0
+        ? "lg:col-span-5 flex flex-col gap-4"
+        : "lg:col-span-12 flex flex-col gap-4"}
       action="?/create"
       onsubmit={upload}
     >
@@ -110,22 +249,22 @@
         name="image"
         type="file"
         accept="image/*"
+        multiple
         class="hidden"
         onchange={() => {
-          hasFile = Boolean(fileInput?.files?.length);
-          if (hasFile) formEl?.requestSubmit();
+          selectedFiles = fileInput?.files ? Array.from(fileInput.files) : [];
+          if (selectedFiles.length) formEl?.requestSubmit();
         }}
       />
-      <input type="hidden" name="quality" value={quality} />
 
       <Empty.Root
         onclick={openPicker}
         class="border hover:border-primary transition-all cursor-pointer"
       >
         <Empty.Header>
-          <Empty.Title>Upload your image</Empty.Title>
+          <Empty.Title>Upload your images</Empty.Title>
           <Empty.Description>
-            Encodes any image to baseline JPEG (.jpg) using 4:2:0 subsampling, DCT, quantization, zig-zag RLE &amp; Huffman coding
+            Select one or multiple images to encode to baseline JPEG (.jpg) using 4:2:0 subsampling, DCT, quantization, zig-zag RLE &amp; Huffman coding
           </Empty.Description>
         </Empty.Header>
         <Empty.Content>
@@ -137,7 +276,7 @@
               openPicker();
             }}
           >
-            Choose image
+            Choose images
           </Button>
         </Empty.Content>
       </Empty.Root>
@@ -164,13 +303,15 @@
             </Field.Description>
           </Field.Field>
 
-          {#if hasFile}
+          {#if selectedFiles.length > 0}
             <div class="flex items-center justify-between gap-3 pt-1">
               <span class="text-xs text-muted-foreground truncate">
-                Selected: {fileName}
+                {selectedFiles.length === 1
+                  ? `Selected: ${selectedFiles[0].name}`
+                  : `${selectedFiles.length} images selected`}
               </span>
-              <Button type="submit" size="sm" variant="secondary" disabled={phase !== "idle"}>
-                Re-compress at {quality}
+              <Button type="submit" size="sm" disabled={phase !== "idle"}>
+                Re-compress {selectedFiles.length === 1 ? "" : `${selectedFiles.length} `}at {quality}
               </Button>
             </div>
           {/if}
@@ -179,8 +320,9 @@
 
       {#if phase !== "idle"}
         <Field.Field>
-          <Field.Label>
-            {fileName}
+          <Field.Label class="truncate">
+            {selectedFiles.length > 1 ? `[${currentIndex}/${selectedFiles.length}] ` : ""}
+            {currentFileName}
             {phase === "compressing" ? "(encoding .jpg…)" : "(uploading…)"}
           </Field.Label>
           <Progress value={progress} />
@@ -192,56 +334,118 @@
       {/if}
     </form>
 
-    {#if resultData?.url}
-      {@const saved = savingsPercent(resultData.originalBytes, resultData.compressedBytes)}
-      <Card.Root class="lg:col-span-5">
-        <Card.Header>
-          <div class="flex items-center justify-between gap-2">
-            <Card.Title class="truncate">{resultData.name}</Card.Title>
-            {#if saved !== null}
-              <Badge variant={saved >= 0 ? "default" : "secondary"} class="tabular-nums">
-                {saved >= 0 ? `${saved}% smaller` : `${Math.abs(saved)}% larger`}
-              </Badge>
+    {#if results.length > 0}
+      {#snippet savingsBadge(saved: number)}
+        <Badge variant="secondary" class="tabular-nums">
+          {saved >= 0 ? `${saved}% smaller` : `${Math.abs(saved)}% larger`}
+        </Badge>
+      {/snippet}
+
+      <div class="lg:col-span-7 space-y-4">
+        {#if succeededResults.length > 1}
+          {@const totalSaved = savingsPercent(totalOriginalBytes, totalCompressedBytes)}
+          <Card.Root>
+            <Card.Header>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <Card.Title>Batch Summary ({succeededResults.length} images)</Card.Title>
+                  <Card.Description class="font-mono text-xs tabular-nums pt-1">
+                    {formatBytes(totalOriginalBytes)} → {formatBytes(totalCompressedBytes)}
+                  </Card.Description>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  {#if totalSaved !== null}
+                    {@render savingsBadge(totalSaved)}
+                  {/if}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={downloadingZip || downloadingAll}
+                    onclick={downloadZip}
+                  >
+                    {downloadingZip ? "Zipping…" : "Download .zip"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={downloadingAll || downloadingZip}
+                    onclick={downloadAll}
+                  >
+                    {downloadingAll ? "Downloading…" : "Download all (.jpg)"}
+                  </Button>
+                </div>
+              </div>
+            </Card.Header>
+          </Card.Root>
+        {/if}
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {#each results as item, i (`${item.name}-${i}`)}
+            {#if item.ok}
+              {@const saved = savingsPercent(item.originalBytes, item.compressedBytes)}
+              <Card.Root>
+                <Card.Header>
+                  <Card.Title class="min-w-0 truncate text-sm">{item.name}</Card.Title>
+                  <Card.Description class="min-w-0 font-mono text-xs tabular-nums">
+                    {item.width}×{item.height}
+                  </Card.Description>
+                  {#if saved !== null}
+                    <Card.Action>
+                      {@render savingsBadge(saved)}
+                    </Card.Action>
+                  {/if}
+                </Card.Header>
+
+                <Card.Content class="space-y-4">
+                  {#if item.url}
+                    <div class="overflow-hidden border bg-muted/30 flex items-center justify-center h-48">
+                      <img
+                        src={item.url}
+                        alt={item.name}
+                        class="max-h-48 w-auto object-contain"
+                      />
+                    </div>
+                  {/if}
+
+                  <Separator />
+
+                  <div class="grid grid-cols-2 gap-3 text-sm">
+                    <div>
+                      <p class="text-xs text-muted-foreground">Original</p>
+                      <p class="font-mono font-medium tabular-nums">
+                        {formatBytes(item.originalBytes)}
+                      </p>
+                    </div>
+                    <div>
+                      <p class="text-xs text-muted-foreground">Compressed (.jpg)</p>
+                      <p class="font-mono font-medium tabular-nums">
+                        {formatBytes(item.compressedBytes)}
+                      </p>
+                    </div>
+                  </div>
+                </Card.Content>
+
+                {#if item.url}
+                  <Card.Footer>
+                    <Button href={item.url} download={item.name} class="w-full">
+                      Download .jpg
+                    </Button>
+                  </Card.Footer>
+                {/if}
+              </Card.Root>
+            {:else}
+              <Card.Root class="border-destructive/40">
+                <Card.Header>
+                  <div class="flex items-center justify-between gap-2">
+                    <Card.Title class="truncate text-sm">{item.name}</Card.Title>
+                    <Badge variant="destructive">Failed</Badge>
+                  </div>
+                  <Card.Description>{item.error}</Card.Description>
+                </Card.Header>
+              </Card.Root>
             {/if}
-          </div>
-          <Card.Description class="font-mono text-xs tabular-nums">
-            {resultData.width}×{resultData.height} · Quality {resultData.quality}
-          </Card.Description>
-        </Card.Header>
-
-        <Card.Content class="space-y-4">
-          <div class="overflow-hidden border bg-muted/30 flex items-center justify-center max-h-72">
-            <img
-              src={resultData.url}
-              alt={resultData.name ?? "Compressed JPEG preview"}
-              class="max-h-72 w-auto object-contain"
-            />
-          </div>
-
-          <Separator />
-
-          <div class="grid grid-cols-2 gap-3 text-sm">
-            <div>
-              <p class="text-xs text-muted-foreground">Original</p>
-              <p class="font-mono font-medium tabular-nums">
-                {formatBytes(resultData.originalBytes)}
-              </p>
-            </div>
-            <div>
-              <p class="text-xs text-muted-foreground">Compressed (.jpg)</p>
-              <p class="font-mono font-medium tabular-nums">
-                {formatBytes(resultData.compressedBytes)}
-              </p>
-            </div>
-          </div>
-        </Card.Content>
-
-        <Card.Footer>
-          <Button href={resultData.url} download={resultData.name} class="w-full">
-            Download .jpg
-          </Button>
-        </Card.Footer>
-      </Card.Root>
+          {/each}
+        </div>
+      </div>
     {/if}
   </div>
 </main>

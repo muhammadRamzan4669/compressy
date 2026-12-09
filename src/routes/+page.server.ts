@@ -4,24 +4,32 @@ import { supabase } from "#lib/server/supabase.js";
 import { fail } from "@sveltejs/kit";
 import sharp from "sharp";
 
+export type CompressedResult =
+  | {
+      ok: true;
+      url?: string;
+      name: string;
+      originalBytes: number;
+      compressedBytes: number;
+      quality: number;
+      width: number;
+      height: number;
+    }
+  | {
+      ok: false;
+      name: string;
+      error: string;
+    };
+
 function createMatrix(rows: number, cols: number, fill = 0): Matrix {
   return Array.from({ length: rows }, () => Array<number>(cols).fill(fill));
 }
 
-export const actions = {
-  create: async function ({ request }: { request: Request }) {
-    const data = await request.formData();
-    const image = data.get("image");
-
-    if (!(image instanceof File)) {
-      return fail(400, { error: "Please select an image file." });
-    }
-
-    const rawQuality = Number(data.get("quality"));
-    const quality = Number.isFinite(rawQuality)
-      ? Math.max(1, Math.min(100, Math.round(rawQuality)))
-      : 75;
-
+async function compressAndStoreImage(
+  image: File,
+  quality: number,
+): Promise<CompressedResult> {
+  try {
     const buff = Buffer.from(await image.arrayBuffer());
 
     const { data: pixels, info } = await sharp(buff)
@@ -87,14 +95,14 @@ export const actions = {
     });
 
     const cleanName = image.name.replace(/\.[^.]+$/, "") || "image";
-    const storagePath = `${Date.now()}-${cleanName}.jpg`;
+    const storagePath = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${cleanName}.jpg`;
 
     const { error: uploadError } = await supabase.storage
       .from("images")
       .upload(storagePath, jpegBuffer, { contentType: "image/jpeg" });
 
     if (uploadError) {
-      return fail(500, { error: "Failed to store compressed JPEG." });
+      return { ok: false, name: image.name, error: "Failed to store compressed JPEG." };
     }
 
     const { data: signed } = await supabase.storage
@@ -102,7 +110,7 @@ export const actions = {
       .createSignedUrl(storagePath, 3600, { download: true });
 
     return {
-      success: true,
+      ok: true,
       url: signed?.signedUrl,
       name: `${cleanName}.jpg`,
       originalBytes: buff.byteLength,
@@ -110,6 +118,52 @@ export const actions = {
       quality,
       width,
       height,
+    };
+  } catch (err) {
+    console.error("Compression failed for", image.name, err);
+    return { ok: false, name: image.name, error: "Unsupported or corrupted image." };
+  }
+}
+
+export const actions = {
+  create: async function ({ request }: { request: Request }) {
+    const data = await request.formData();
+    const files = data
+      .getAll("image")
+      .filter((entry): entry is File => entry instanceof File && entry.size > 0);
+
+    if (files.length === 0) {
+      return fail(400, { error: "Please select at least one image file." });
+    }
+
+    const rawQuality = Number(data.get("quality"));
+    const quality = Number.isFinite(rawQuality)
+      ? Math.max(1, Math.min(100, Math.round(rawQuality)))
+      : 75;
+
+    const results: CompressedResult[] = [];
+    for (const file of files) {
+      results.push(await compressAndStoreImage(file, quality));
+    }
+
+    if (files.length === 1 && !results[0].ok) {
+      return fail(500, { error: results[0].error });
+    }
+
+    let totalOriginalBytes = 0;
+    let totalCompressedBytes = 0;
+    for (const item of results) {
+      if (item.ok) {
+        totalOriginalBytes += item.originalBytes;
+        totalCompressedBytes += item.compressedBytes;
+      }
+    }
+
+    return {
+      success: true,
+      results,
+      totalOriginalBytes,
+      totalCompressedBytes,
     };
   },
 };
