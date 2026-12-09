@@ -42,10 +42,10 @@ function dct8x8(block: Matrix): Matrix {
 }
 
 // DCT over a whole plane. w and h can be any size: edges are padded by
-// repeating the last row/column, so the result is pw x ph (multiples of 8).
-export function dctPlane(plane: Matrix, w: number, h: number) {
-  const pw = Math.ceil(w / N) * N;
-  const ph = Math.ceil(h / N) * N;
+// repeating the last row/column, so the result is pw x ph (multiples of align).
+export function dctPlane(plane: Matrix, w: number, h: number, align = N) {
+  const pw = Math.ceil(w / align) * align;
+  const ph = Math.ceil(h / align) * align;
   const coeffs = createMatrix(ph, pw);
 
   for (let by = 0; by < ph; by += N)
@@ -69,7 +69,7 @@ export function dctPlane(plane: Matrix, w: number, h: number) {
 }
 
 // Standard JPEG (Annex K) tables, row-major: row = vertical freq, column = horizontal freq
-const LUMA_Q: Matrix = [
+export const LUMA_Q: Matrix = [
   [16, 11, 10, 16, 24, 40, 51, 61],
   [12, 12, 14, 19, 26, 58, 60, 55],
   [14, 13, 16, 24, 40, 57, 69, 56],
@@ -80,7 +80,7 @@ const LUMA_Q: Matrix = [
   [72, 92, 95, 98, 112, 100, 103, 99],
 ];
 
-const CHROMA_Q: Matrix = [
+export const CHROMA_Q: Matrix = [
   [17, 18, 24, 47, 99, 99, 99, 99],
   [18, 21, 26, 66, 99, 99, 99, 99],
   [24, 26, 56, 99, 99, 99, 99, 99],
@@ -91,13 +91,25 @@ const CHROMA_Q: Matrix = [
   [99, 99, 99, 99, 99, 99, 99, 99],
 ];
 
+/** Scale a JPEG quantization matrix using the standard IJG quality curve (1..100). */
+export function scaleQuantTable(base: Matrix, quality: number): Matrix {
+  const q = Math.max(1, Math.min(100, Math.round(quality)));
+  const scale = q < 50 ? 5000 / q : 200 - 2 * q;
+  return base.map((row) =>
+    row.map((val) =>
+      Math.max(1, Math.min(255, Math.floor((val * scale + 50) / 100))),
+    ),
+  );
+}
+
 export function quantizePlane(
   coeffs: Matrix,
   pw: number,
   ph: number,
   chroma: boolean,
+  quality = 50,
 ) {
-  const table = chroma ? CHROMA_Q : LUMA_Q;
+  const table = scaleQuantTable(chroma ? CHROMA_Q : LUMA_Q, quality);
   const q = createMatrix(ph, pw);
 
   for (let by = 0; by < ph; by += N)
