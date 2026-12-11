@@ -9,7 +9,9 @@
   import { Separator } from "#lib/components/ui/separator/index.ts";
   import { Slider } from "#lib/components/ui/slider/index.ts";
   import { refreshAll } from "$app/navigation";
+  import { cn } from "#lib/utils.ts";
   import { createZip } from "#lib/zip.ts";
+  import ImageUpIcon from "@lucide/svelte/icons/image-up";
   import type { CompressedResult } from "./+page.server.ts";
 
   type ActionSuccessData = {
@@ -30,6 +32,10 @@
   let quality = $state(75);
   let downloadingAll = $state(false);
   let downloadingZip = $state(false);
+  let isDragging = $state(false);
+  let pendingNotice: string | null = null;
+
+  const IMAGE_EXT_RE = /\.(jpe?g|png|gif|webp|avif|bmp|tiff?|svg|heic|heif|ico)$/i;
 
   const succeededResults = $derived(
     results.filter((r): r is Extract<CompressedResult, { ok: true }> => r.ok),
@@ -44,7 +50,64 @@
   );
 
   function openPicker() {
+    if (phase !== "idle") return;
     fileInput?.click();
+  }
+
+  function isFileDrag(e: DragEvent): boolean {
+    return Boolean(e.dataTransfer?.types?.includes("Files"));
+  }
+
+  function isImageFile(file: File): boolean {
+    if (file.type.startsWith("image/")) return true;
+    return file.type === "" && IMAGE_EXT_RE.test(file.name);
+  }
+
+  function extractDroppedFiles(dt: DataTransfer | null): {
+    files: File[];
+    skippedDirs: number;
+  } {
+    if (!dt) return { files: [], skippedDirs: 0 };
+
+    if (dt.items && dt.items.length > 0) {
+      const files: File[] = [];
+      let skippedDirs = 0;
+
+      for (const item of Array.from(dt.items)) {
+        if (item.kind !== "file") continue;
+        const entry = item.webkitGetAsEntry?.();
+        if (entry?.isDirectory) {
+          skippedDirs++;
+          continue;
+        }
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+
+      return { files, skippedDirs };
+    }
+
+    return { files: Array.from(dt.files), skippedDirs: 0 };
+  }
+
+  function handleIncomingFiles(files: File[], extraSkipped = 0) {
+    if (phase !== "idle") return;
+    if (files.length === 0 && extraSkipped === 0) return;
+
+    const validImages = files.filter(isImageFile);
+    const skippedCount = extraSkipped + (files.length - validImages.length);
+
+    if (validImages.length === 0) {
+      errorMsg = "Please drop or select valid image files (e.g. PNG, JPG, WebP, AVIF).";
+      return;
+    }
+
+    pendingNotice =
+      skippedCount > 0
+        ? `Skipped ${skippedCount} non-image ${skippedCount === 1 ? "item" : "items"}.`
+        : null;
+    selectedFiles = validImages;
+    formEl?.requestSubmit();
   }
 
   function formatBytes(bytes?: number) {
@@ -117,7 +180,8 @@
     const form = e.currentTarget as HTMLFormElement;
     if (!selectedFiles.length) return;
 
-    errorMsg = null;
+    errorMsg = pendingNotice;
+    pendingNotice = null;
     results = [];
     const chosenQuality = quality;
     const filesToProcess = [...selectedFiles];
@@ -228,6 +292,24 @@
   }
 </script>
 
+<svelte:window
+  ondragover={(e) => {
+    if (isFileDrag(e)) {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+    }
+  }}
+  ondrop={(e) => {
+    if (isFileDrag(e)) {
+      e.preventDefault();
+      isDragging = false;
+    }
+  }}
+  ondragend={() => {
+    isDragging = false;
+  }}
+/>
+
 <main class="flex flex-col flex-1">
   <div
     class={results.length > 0
@@ -252,25 +334,70 @@
         multiple
         class="hidden"
         onchange={() => {
-          selectedFiles = fileInput?.files ? Array.from(fileInput.files) : [];
-          if (selectedFiles.length) formEl?.requestSubmit();
+          const picked = fileInput?.files ? Array.from(fileInput.files) : [];
+          if (fileInput) fileInput.value = "";
+          handleIncomingFiles(picked);
         }}
       />
 
       <Empty.Root
         onclick={openPicker}
-        class="border hover:border-primary transition-all cursor-pointer"
+        ondragenter={(e: DragEvent) => {
+          if (!isFileDrag(e)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (phase === "idle") isDragging = true;
+        }}
+        ondragover={(e: DragEvent) => {
+          if (!isFileDrag(e)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.dataTransfer) {
+            e.dataTransfer.dropEffect = phase === "idle" ? "copy" : "none";
+          }
+          isDragging = phase === "idle";
+        }}
+        ondragleave={(e: DragEvent) => {
+          const next = e.relatedTarget as Node | null;
+          if (!next || !(e.currentTarget as HTMLElement).contains(next)) {
+            isDragging = false;
+          }
+        }}
+        ondrop={(e: DragEvent) => {
+          if (!isFileDrag(e)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          isDragging = false;
+          if (phase !== "idle") return;
+          const { files, skippedDirs } = extractDroppedFiles(e.dataTransfer);
+          handleIncomingFiles(files, skippedDirs);
+        }}
+        class={cn(
+          "border transition-all",
+          phase === "idle"
+            ? "hover:border-primary cursor-pointer"
+            : "opacity-60 cursor-not-allowed",
+          isDragging && "border-primary bg-primary/10",
+        )}
       >
         <Empty.Header>
-          <Empty.Title>Upload your images</Empty.Title>
+          <Empty.Media variant="icon">
+            <ImageUpIcon />
+          </Empty.Media>
+          <Empty.Title>
+            {isDragging ? "Drop images here" : "Upload your images"}
+          </Empty.Title>
           <Empty.Description>
-            Select one or multiple images to encode to baseline JPEG (.jpg) using 4:2:0 subsampling, DCT, quantization, zig-zag RLE &amp; Huffman coding
+            {isDragging
+              ? "Release to upload and compress"
+              : "Drag and drop images here, or click to browse"}
           </Empty.Description>
         </Empty.Header>
         <Empty.Content>
           <Button
             type="button"
             size="sm"
+            disabled={phase !== "idle"}
             onclick={(e: MouseEvent) => {
               e.stopPropagation();
               openPicker();

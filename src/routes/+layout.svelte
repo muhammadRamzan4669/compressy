@@ -6,18 +6,20 @@
   import Button from "#lib/components/ui/button/button.svelte";
   import SunIcon from "@lucide/svelte/icons/sun";
   import MoonIcon from "@lucide/svelte/icons/moon";
+  import { dev } from "$app/env";
   import * as NavigationMenu from "#lib/components/ui/navigation-menu/index.ts";
-
+  import { injectAnalytics } from "@vercel/analytics/sveltekit";
   let { children }: LayoutProps = $props();
+
+  injectAnalytics({ mode: dev ? "development" : "production" });
 </script>
 
 <header class="flex justify-center">
   <NavigationMenu.Root>
-    <NavigationMenu.List >
+    <NavigationMenu.List>
       <!-- <NavigationMenu.Item>
         <NavigationMenu.Link href="/">Home</NavigationMenu.Link>
       </NavigationMenu.Item> -->
-
 
       <NavigationMenu.Item>
         <Button size="icon" onclick={toggleMode}>
