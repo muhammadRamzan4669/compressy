@@ -6,12 +6,32 @@
   import Button from "#lib/components/ui/button/button.svelte";
   import SunIcon from "@lucide/svelte/icons/sun";
   import MoonIcon from "@lucide/svelte/icons/moon";
-  import { dev } from "$app/env";
+  import { browser, dev } from "$app/env";
+  import { page } from "$app/state";
   import * as NavigationMenu from "#lib/components/ui/navigation-menu/index.ts";
-  import { injectAnalytics } from "@vercel/analytics/sveltekit";
+  import { inject, pageview } from "@vercel/analytics";
+
   let { children }: LayoutProps = $props();
 
-  injectAnalytics({ mode: dev ? "development" : "production" });
+  if (browser) {
+    inject(
+      {
+        mode: dev ? "development" : "production",
+        basePath: import.meta.env.VITE_VERCEL_OBSERVABILITY_BASEPATH,
+        disableAutoTrack: true,
+        framework: "sveltekit",
+      },
+      import.meta.env.VITE_VERCEL_OBSERVABILITY_CLIENT_CONFIG,
+    );
+  }
+
+  $effect(() => {
+    const routeId = page.route.id;
+    const pathname = page.url.pathname;
+    if (routeId) {
+      pageview({ route: routeId, path: pathname });
+    }
+  });
 </script>
 
 <header class="flex justify-center">
