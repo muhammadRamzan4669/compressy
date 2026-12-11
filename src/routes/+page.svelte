@@ -55,12 +55,27 @@
   }
 
   function isFileDrag(e: DragEvent): boolean {
-    return Boolean(e.dataTransfer?.types?.includes("Files"));
+    const dt = e.dataTransfer;
+    if (!dt) return false;
+    if (dt.files && dt.files.length > 0) return true;
+    if (dt.items && Array.from(dt.items).some((item) => item.kind === "file")) {
+      return true;
+    }
+    if (dt.types) {
+      const types = Array.from(dt.types);
+      if (types.includes("Files") || types.includes("application/x-moz-file")) {
+        return true;
+      }
+    }
+    return false;
   }
 
   function isImageFile(file: File): boolean {
     if (file.type.startsWith("image/")) return true;
-    return file.type === "" && IMAGE_EXT_RE.test(file.name);
+    return (
+      (file.type === "" || file.type === "application/octet-stream") &&
+      IMAGE_EXT_RE.test(file.name)
+    );
   }
 
   function extractDroppedFiles(dt: DataTransfer | null): {
@@ -84,7 +99,9 @@
         if (file) files.push(file);
       }
 
-      return { files, skippedDirs };
+      if (files.length > 0 || skippedDirs > 0) {
+        return { files, skippedDirs };
+      }
     }
 
     return { files: Array.from(dt.files), skippedDirs: 0 };
@@ -296,7 +313,13 @@
   ondragover={(e) => {
     if (isFileDrag(e)) {
       e.preventDefault();
+      isDragging = false;
       if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+    }
+  }}
+  ondragleave={(e) => {
+    if (!e.relatedTarget) {
+      isDragging = false;
     }
   }}
   ondrop={(e) => {
@@ -377,7 +400,7 @@
           phase === "idle"
             ? "hover:border-primary cursor-pointer"
             : "opacity-60 cursor-not-allowed",
-          isDragging && "border-primary bg-primary/10",
+          isDragging && "border-primary bg-primary/10 [&_*]:pointer-events-none",
         )}
       >
         <Empty.Header>
